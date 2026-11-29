@@ -387,6 +387,101 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/ItemNotFound' }
+    patch:
+      tags: [Items]
+      summary: Editar a própria doação (DONOR)
+      description: |
+        Só o doador do item, com o item DISPONIVEL ou EM_PROGRESSO e no ar (moderação VISIVEL).
+        Só os campos enviados mudam; `description` e `notes` vazios ou null apagam o texto.
+        Cidade e UF vêm juntas e só mudam em DISPONIVEL (em negociação → 409 ITEM_LOCATION_LOCKED);
+        ao mudar de região, as curtidas de ONGs de fora da nova cidade/UF são apagadas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                title: { type: string, minLength: 3, maxLength: 255 }
+                description: { type: [string, 'null'], maxLength: 2000 }
+                notes: { type: [string, 'null'], maxLength: 1000 }
+                category: { $ref: '#/components/schemas/Category' }
+                city: { type: string, minLength: 2, maxLength: 100 }
+                state: { $ref: '#/components/schemas/UF' }
+      responses:
+        '200':
+          description: Item editado, como o doador vê no detalhe
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItemDetail' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ItemNotFound' }
+        '409':
+          description: ITEM_NOT_AVAILABLE (DOADO), ITEM_LOCATION_LOCKED, ITEM_UNDER_REVIEW ou ITEM_REMOVED
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    delete:
+      tags: [Items]
+      summary: Remover a própria doação do feed (DONOR)
+      description: |
+        Só item DISPONIVEL e no ar (em negociação, cancele antes com /items/{itemId}/cancel; DOADO é histórico).
+        Remoção lógica: o item some do feed, de "Minhas doações", das curtidas da ONG e do detalhe (404);
+        o Admin ainda o vê. Fica registrado em item_events (DISPONIVEL → EXCLUIDO).
+      responses:
+        '204': { description: Doação removida }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ItemNotFound' }
+        '409':
+          description: ITEM_NOT_AVAILABLE (em negociação ou doado), ITEM_UNDER_REVIEW ou ITEM_REMOVED
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /items/{itemId}/photos:
+    parameters:
+      - $ref: '#/components/parameters/ItemId'
+    put:
+      tags: [Items]
+      summary: Trocar as 3 fotos da própria doação (DONOR)
+      description: |
+        Mesmas regras do PATCH /items/{itemId} (dono, DISPONIVEL ou EM_PROGRESSO, no ar) e das fotos da publicação
+        (exatamente 3, JPG/PNG/WEBP, convertidas para WEBP). Substitui todas; a primeira enviada é a capa.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [photos]
+              properties:
+                photos:
+                  type: array
+                  minItems: 3
+                  maxItems: 3
+                  items: { type: string, format: binary }
+            encoding:
+              photos: { contentType: 'image/jpeg, image/png, image/webp' }
+      responses:
+        '200':
+          description: Item com as fotos novas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItemDetail' }
+        '400':
+          description: INVALID_PHOTO_COUNT, INVALID_PHOTO ou VALIDATION_ERROR
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ItemNotFound' }
+        '409':
+          description: ITEM_NOT_AVAILABLE (DOADO), ITEM_UNDER_REVIEW ou ITEM_REMOVED
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '413':
+          description: PAYLOAD_TOO_LARGE
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
 
   # ───────────────────────── Módulo 3 — Match Invertido ─────────────────────────
   /items/{itemId}/interest:
@@ -1461,6 +1556,7 @@ components:
         photos: { type: array, minItems: 3, maxItems: 3, items: { $ref: '#/components/schemas/Photo' } }
         created_at: { type: string, format: date-time }
         completed_at: { type: [string, 'null'], format: date-time }
+        updated_at: { type: [string, 'null'], format: date-time, description: 'Última edição pelo doador (null = nunca editado)' }
         moderation_status: { $ref: '#/components/schemas/ModerationStatus' }
         moderation_reason: { type: [string, 'null'], description: 'Motivo da remoção; só para o doador (null para os demais)' }
 

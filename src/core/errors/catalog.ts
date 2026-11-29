@@ -41,6 +41,10 @@ export const ERRORS = {
   ITEM_ALREADY_REPORTED: { status: 409, message: 'Você já denunciou este anúncio. Nossa equipe vai analisar.' },
   ITEM_UNDER_REVIEW: { status: 409, message: 'Este anúncio está em análise pela moderação.' },
   ITEM_REMOVED: { status: 409, message: 'Este anúncio foi removido pela moderação.' },
+  ITEM_LOCATION_LOCKED: {
+    status: 409,
+    message: 'Não dá para mudar a cidade de um item em negociação. Cancele a negociação antes.',
+  },
   PAYLOAD_TOO_LARGE: { status: 413, message: 'Envio muito grande.' },
   TOO_MANY_REQUESTS: { status: 429, message: 'Muitas requisições. Tente de novo em instantes.' },
   INTERNAL_ERROR: { status: 500, message: 'Erro inesperado. Tente de novo.' },

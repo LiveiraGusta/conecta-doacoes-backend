@@ -31,6 +31,33 @@ export const PublishItemFields = z
   });
 export type PublishItemFields = z.infer<typeof PublishItemFields>;
 
+/** Texto que o doador pode apagar na edição: vazio ou null = apagar; ausente = não mexe. */
+const clearableText = (max: number) =>
+  z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? null : v),
+    z.string().trim().max(max).nullable().optional(),
+  );
+
+/** PATCH /items/:itemId — só os campos enviados mudam. Cidade e UF vêm juntas. */
+export const UpdateItemBody = z
+  .object({
+    title: text(3, 255).optional(),
+    description: clearableText(2000),
+    notes: clearableText(1000),
+    category: Category.optional(),
+    city: text(2, 100).optional(),
+    state: UF.optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (Object.values(v).every((x) => x === undefined)) {
+      ctx.addIssue({ code: 'custom', path: [], message: 'Envie ao menos um campo para alterar' });
+    }
+    if (Boolean(v.city) !== Boolean(v.state)) {
+      ctx.addIssue({ code: 'custom', path: [v.city ? 'state' : 'city'], message: 'Informe cidade e UF juntas' });
+    }
+  });
+export type UpdateItemBody = z.infer<typeof UpdateItemBody>;
+
 export const FeedQuery = PaginationQuery.extend({
   category: Category.optional(),
   search: optionalText(100),
@@ -68,6 +95,8 @@ export const ItemDto = z
     photos: z.array(PhotoDto),
     created_at: isoDate(),
     completed_at: isoDate().nullable(),
+    /** Última edição pelo doador (null = nunca editado). */
+    updated_at: isoDate().nullable(),
     ...moderationFields,
   })
   .describe('Item');
@@ -138,6 +167,7 @@ const baseItem = (item: Item, photos: { id: string; photo_url: string }[]) => ({
   photos,
   created_at: toIso(item.created_at),
   completed_at: toIsoOrNull(item.completed_at),
+  updated_at: toIsoOrNull(item.updated_at ?? null),
   moderation_status: item.moderation_status,
   moderation_reason: item.moderation_reason,
 });

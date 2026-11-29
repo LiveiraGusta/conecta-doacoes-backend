@@ -151,3 +151,98 @@ describe('abbreviateName', () => {
     ['  Pedro  ', 'Pedro'],
   ])('%s → %s', (full, short) => expect(abbreviateName(full)).toBe(short));
 });
+
+describe('itemsService — o doador edita e remove', () => {
+  const ITEM: Item = { ...VIEW, status: 'DISPONIVEL', selected_ngo_id: null, deleted_at: null };
+  const editRepo = (item: Item | null, extra: Partial<ItemsRepository> = {}) => ({
+    lockById: vi.fn(async () => item),
+    findById: vi.fn(async () => item),
+    findView: vi.fn(async () => (item ? { ...VIEW, ...item } : null)),
+    updateFields: vi.fn(async (_q: unknown, _id: string, patch: object) => ({ ...item!, ...patch })),
+    deleteInterestsOutsideRegion: vi.fn(async () => 0),
+    replacePhotos: vi.fn(async () => ({ photos: [], oldUrls: ['https://storage.test/items/i1/velha.webp'] })),
+    softDelete: vi.fn(async () => {}),
+    ...extra,
+  });
+
+  it.each([
+    ['inexistente', null, DONOR, 'ITEM_NOT_FOUND'],
+    ['já removido', { ...ITEM, deleted_at: new Date() }, DONOR, 'ITEM_NOT_FOUND'],
+    ['de outro doador', ITEM, { ...DONOR, id: 'd2' }, 'FORBIDDEN'],
+    ['oculto pela moderação', { ...ITEM, moderation_status: 'OCULTO' as const }, DONOR, 'ITEM_UNDER_REVIEW'],
+    ['removido pela moderação', { ...ITEM, moderation_status: 'REMOVIDO' as const }, DONOR, 'ITEM_REMOVED'],
+    ['doado', { ...ITEM, status: 'DOADO' as const }, DONOR, 'ITEM_NOT_AVAILABLE'],
+  ])('update: item %s → %s', async (_name, item, who, code) => {
+    const repo = editRepo(item);
+    const { service } = setup(repo);
+    await expect(service.update(who, 'i1', { title: 'Novo' })).rejects.toMatchObject({ code });
+    expect(repo.updateFields).not.toHaveBeenCalled();
+  });
+
+  it('update: em negociação, mudar de cidade dá ITEM_LOCATION_LOCKED', async () => {
+    const repo = editRepo({ ...ITEM, status: 'EM_PROGRESSO', selected_ngo_id: 'n1' });
+    const { service } = setup(repo);
+    await expect(service.update(DONOR, 'i1', { city: 'Campinas', state: 'SP' })).rejects.toMatchObject({
+      code: 'ITEM_LOCATION_LOCKED',
+    });
+    await service.update(DONOR, 'i1', { notes: 'Portaria' });
+    expect(repo.updateFields).toHaveBeenCalledTimes(1);
+  });
+
+  it('update: mudar de cidade limpa as curtidas de fora; manter a cidade, não', async () => {
+    const repo = editRepo(ITEM);
+    const { service } = setup(repo);
+    await service.update(DONOR, 'i1', { city: 'São Paulo', state: 'SP' });
+    expect(repo.deleteInterestsOutsideRegion).not.toHaveBeenCalled();
+    await service.update(DONOR, 'i1', { city: 'Campinas', state: 'SP' });
+    expect(repo.deleteInterestsOutsideRegion).toHaveBeenCalledWith(expect.anything(), 'i1', 'Campinas', 'SP');
+  });
+
+  it('replacePhotos: sobe as novas e apaga as antigas depois do commit', async () => {
+    const repo = editRepo(ITEM);
+    const { service, storage } = setup(repo);
+    storage.files.set('items/i1/velha.webp', { body: png, contentType: 'image/webp' });
+    await service.replacePhotos(DONOR, 'i1', [png, png, png]);
+    expect(storage.files.has('items/i1/velha.webp')).toBe(false);
+    expect([...storage.files.keys()].filter((k) => k.startsWith('items/i1/'))).toHaveLength(3);
+  });
+
+  it('replacePhotos: falha na transação apaga as fotos novas e mantém as antigas', async () => {
+    const repo = editRepo(ITEM, { replacePhotos: vi.fn(async () => Promise.reject(new Error('db caiu'))) });
+    const { service, storage } = setup(repo);
+    storage.files.set('items/i1/velha.webp', { body: png, contentType: 'image/webp' });
+    await expect(service.replacePhotos(DONOR, 'i1', [png, png, png])).rejects.toThrow('db caiu');
+    expect([...storage.files.keys()]).toEqual(['items/i1/velha.webp']);
+  });
+
+  it('replacePhotos: de outro doador não sobe nada', async () => {
+    const { service, storage } = setup(editRepo(ITEM));
+    await expect(service.replacePhotos({ ...DONOR, id: 'd2' }, 'i1', [png, png, png])).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(storage.files.size).toBe(0);
+  });
+
+  it('remove: só DISPONIVEL; grava o evento EXCLUIDO', async () => {
+    const repo = editRepo(ITEM);
+    const { service, eventsRepo } = setup(repo);
+    await service.remove(DONOR, 'i1');
+    expect(repo.softDelete).toHaveBeenCalledWith(expect.anything(), 'i1');
+    expect(eventsRepo.insert).toHaveBeenCalledWith(expect.anything(), {
+      itemId: 'i1',
+      from: 'DISPONIVEL',
+      to: 'EXCLUIDO',
+      actorId: 'd1',
+    });
+
+    const busy = setup(editRepo({ ...ITEM, status: 'EM_PROGRESSO', selected_ngo_id: 'n1' }));
+    await expect(busy.service.remove(DONOR, 'i1')).rejects.toMatchObject({ code: 'ITEM_NOT_AVAILABLE' });
+  });
+
+  it('detail: item removido pelo doador é 404, salvo para o Admin', async () => {
+    const removed = { ...VIEW, deleted_at: new Date() };
+    const { service } = setup({ findView: async () => removed });
+    await expect(service.detail(DONOR, 'i1')).rejects.toMatchObject({ code: 'ITEM_NOT_FOUND' });
+    await expect(service.detail({ ...DONOR, id: 'a1', role: 'ADMIN' }, 'i1')).resolves.toMatchObject({ id: 'i1' });
+  });
+});

@@ -282,6 +282,33 @@ const item = await api<Item>('/items', { method: 'POST', body: fd });
 - Erros: `400 INVALID_PHOTO_COUNT` (≠ 3 fotos), `400 INVALID_PHOTO` (arquivo que não é imagem), `413 PAYLOAD_TOO_LARGE` (> 5 MB), `400 VALIDATION_ERROR`, `429`.
 - Valide no cliente antes de enviar: 3 fotos, tipo de imagem e ≤ 5 MB cada. Mostre o preview das 3.
 
+### F6b. Doador edita ou remove a própria doação
+
+Botões "Editar" e "Remover" no detalhe do item e em "Minhas doações", só para o doador do item (`item.donor_id === me.id`).
+
+| Ação | Rota | Quando pode |
+| --- | --- | --- |
+| Editar textos, categoria e local | `PATCH /items/{id}` (JSON) | `DISPONIVEL` ou `EM_PROGRESSO` |
+| Trocar as fotos | `PUT /items/{id}/photos` (multipart, `photos` ×3) | `DISPONIVEL` ou `EM_PROGRESSO` |
+| Remover do feed | `DELETE /items/{id}` | Só `DISPONIVEL` |
+
+Nas três, o anúncio precisa estar no ar (`moderation_status: VISIVEL`); `DOADO` não muda.
+
+**Editar** (`PATCH`): mande só os campos que mudaram (ao menos um). `title`, `description`, `notes`, `category`, `city` + `state` (juntas). `description` ou `notes` com `""` ou `null` apagam o texto.
+```ts
+const item = await api<ItemDetail>(`/items/${id}`, { method: 'PATCH', body: JSON.stringify({ title, notes }) });
+```
+- `200 ItemDetail` já atualizado (`updated_at` preenchido). Substitua o item na tela.
+- **Cidade/UF só mudam em `DISPONIVEL`**: em negociação → `409 ITEM_LOCATION_LOCKED` (desabilite os campos de local quando `status === 'EM_PROGRESSO'`).
+- Ao mudar de cidade, as curtidas de ONGs de fora da nova região são apagadas (`interests_count` pode cair). Avise antes de salvar.
+
+**Trocar fotos** (`PUT /items/{id}/photos`): mesmas regras da publicação (exatamente 3, a primeira é a capa). Troca as 3 de uma vez; `200 ItemDetail` com as URLs novas.
+
+**Remover** (`DELETE /items/{id}`): `204`. Peça confirmação ("A doação sai do feed e não pode ser recuperada"). O item some do feed, de "Minhas doações", da lista das ONGs que curtiram, e o detalhe passa a dar `404`.
+- Em negociação → `409 ITEM_NOT_AVAILABLE`: oriente a **cancelar a negociação** antes (F10). Doado → mesmo erro (é histórico).
+
+Erros das três: `403 FORBIDDEN` (não é o doador), `404 ITEM_NOT_FOUND` (inexistente ou já removido), `409 ITEM_UNDER_REVIEW` / `409 ITEM_REMOVED` (moderação), `409 ITEM_NOT_AVAILABLE`.
+
 ### F7. ONG navega o feed e demonstra interesse
 
 1. Feed: `GET /items/feed?category=&search=&limit=&offset=`. Traz só os itens da **cidade/UF do usuário logado**, com status `DISPONIVEL` e `EM_PROGRESSO`, mais novos primeiro. `search` busca no título e na descrição (até 100 caracteres).
@@ -531,7 +558,8 @@ Ao reconectar, busque o que se perdeu em cada sala aberta com `GET /chats/{itemI
 | `CNPJ_TAKEN` | 409 | Cadastro de ONG | Erro no campo CNPJ |
 | `ALREADY_INTERESTED` | 409 | Interesse | Tratar como sucesso |
 | `ALREADY_SELECTED` | 409 | Desfazer interesse | Explicar que precisa cancelar a negociação |
-| `ITEM_NOT_AVAILABLE` | 409 | Interesse, escolher ONG | Recarregar o item |
+| `ITEM_NOT_AVAILABLE` | 409 | Interesse, escolher ONG, editar/remover doação | Recarregar o item (remover em negociação: cancelar antes) |
+| `ITEM_LOCATION_LOCKED` | 409 | Editar doação | Cidade/UF não mudam em negociação |
 | `ITEM_NOT_IN_PROGRESS` | 409 | Confirmar, cancelar | Recarregar a sala |
 | `NGO_NOT_INTERESTED` | 409 | Escolher ONG | Recarregar as interessadas |
 | `NGO_NOT_ACTIVE` | 409 | Escolher ONG | Recarregar as interessadas |
@@ -539,8 +567,8 @@ Ao reconectar, busque o que se perdeu em cada sala aberta com `GET /chats/{itemI
 | `HAS_ACTIVE_NEGOTIATIONS` | 409 | Excluir conta | Levar para as conversas em andamento |
 | `ALREADY_REPORTED` | 409 | Denunciar | "Você já denunciou esta negociação" |
 | `ITEM_ALREADY_REPORTED` | 409 | Denunciar anúncio | "Você já denunciou este anúncio" (tratar como sucesso) |
-| `ITEM_UNDER_REVIEW` | 409 | Escolher ONG | Mostrar `message`; o anúncio está em análise |
-| `ITEM_REMOVED` | 409 | Escolher ONG | Mostrar `message` e recarregar o item |
+| `ITEM_UNDER_REVIEW` | 409 | Escolher ONG, editar/remover doação | Mostrar `message`; o anúncio está em análise |
+| `ITEM_REMOVED` | 409 | Escolher ONG, editar/remover doação | Mostrar `message` e recarregar o item |
 | `CHAT_CLOSED` | 409 | Sala, enviar, marcar como lida, denunciar | Recarregar a sala / modo só leitura |
 | `CONFLICT` | 409 | Genérico | Recarregar |
 | `PAYLOAD_TOO_LARGE` | 413 | Uploads | "Arquivo maior que 5 MB" |

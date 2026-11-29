@@ -26,6 +26,26 @@ const viewColumns = (q: Queryable, viewerId: string) => q`
   (SELECT count(*)::int FROM item_interests ii WHERE ii.item_id = i.id) AS interests_count,
   EXISTS (SELECT 1 FROM item_interests ii WHERE ii.item_id = i.id AND ii.ngo_id = ${viewerId}) AS has_user_interest`;
 
+/** Insere as fotos na ordem dada: a primeira recebe o menor created_at (é a capa). */
+async function insertPhotos(q: Queryable, itemId: string, photoUrls: string[]): Promise<ItemPhoto[]> {
+  const photos = await q<ItemPhoto[]>`
+    INSERT INTO item_photos (item_id, photo_url, created_at)
+    SELECT ${itemId}::uuid, url, NOW() + ((ord - 1) * interval '1 millisecond')
+    FROM unnest(${photoUrls}::text[]) WITH ORDINALITY AS t(url, ord)
+    RETURNING *`;
+  return [...photos].sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+}
+
+/** Campos que o doador pode editar. Ausente = não muda; description/notes aceitam null (apagar). */
+export interface ItemPatch {
+  title?: string;
+  description?: string | null;
+  notes?: string | null;
+  category?: Category;
+  city?: string;
+  state?: string;
+}
+
 export const itemsRepository = {
   /** Item + fotos na ordem dada. A primeira foto recebe o menor created_at. */
   async insertWithPhotos(
@@ -38,13 +58,7 @@ export const itemsRepository = {
       VALUES (${item.id}, ${item.donor_id}, ${item.title}, ${item.description}, ${item.notes}, ${item.category},
               ${item.city}, ${item.state})
       RETURNING *`;
-    const photos = await q<ItemPhoto[]>`
-      INSERT INTO item_photos (item_id, photo_url, created_at)
-      SELECT ${item.id}::uuid, url, NOW() + ((ord - 1) * interval '1 millisecond')
-      FROM unnest(${photoUrls}::text[]) WITH ORDINALITY AS t(url, ord)
-      RETURNING *`;
-    photos.sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
-    return { ...row!, photos: [...photos] };
+    return { ...row!, photos: await insertPhotos(q, item.id, photoUrls) };
   },
 
   /**
@@ -55,7 +69,7 @@ export const itemsRepository = {
     const [row] = await q<Item[]>`
       UPDATE items i SET status = 'EM_PROGRESSO', selected_ngo_id = ${ngoId}
       WHERE i.id = ${itemId} AND i.donor_id = ${donorId} AND i.status = 'DISPONIVEL'
-        AND i.moderation_status = 'VISIVEL'
+        AND i.moderation_status = 'VISIVEL' AND i.deleted_at IS NULL
         AND EXISTS (SELECT 1 FROM item_interests WHERE item_id = ${itemId} AND ngo_id = ${ngoId})
         AND EXISTS (SELECT 1 FROM ngo_profiles WHERE user_id = ${ngoId} AND status = 'ATIVO')
       RETURNING i.*`;
@@ -114,7 +128,7 @@ export const itemsRepository = {
    */
   async findFeed(q: Queryable, f: FeedFilter): Promise<Page<ItemView>> {
     const where = q`
-      i.status IN ('DISPONIVEL', 'EM_PROGRESSO') AND i.moderation_status = 'VISIVEL'
+      i.status IN ('DISPONIVEL', 'EM_PROGRESSO') AND i.moderation_status = 'VISIVEL' AND i.deleted_at IS NULL
       ${f.city && f.state ? q`AND i.state = ${f.state} AND i.city = ${f.city}` : q``}
       ${f.category ? q`AND i.category = ${f.category}` : q``}
       ${f.search ? q`AND (i.title ILIKE ${likePattern(f.search)} OR i.description ILIKE ${likePattern(f.search)})` : q``}`;
@@ -129,12 +143,12 @@ export const itemsRepository = {
     return { total: count?.total ?? 0, rows };
   },
 
-  /** Doações do doador (todos os status, ou um só). */
+  /** Doações do doador (todos os status, ou um só). As que ele removeu não aparecem. */
   async findByDonor(
     q: Queryable,
     f: { donorId: string; status?: ItemStatus; limit: number; offset: number },
   ): Promise<Page<ItemView>> {
-    const where = q`i.donor_id = ${f.donorId} ${f.status ? q`AND i.status = ${f.status}` : q``}`;
+    const where = q`i.donor_id = ${f.donorId} AND i.deleted_at IS NULL ${f.status ? q`AND i.status = ${f.status}` : q``}`;
     const [count] = await q<{ total: number }[]>`SELECT count(*)::int AS total FROM items i WHERE ${where}`;
     const rows = await q<ItemView[]>`
       SELECT ${viewColumns(q, f.donorId)}
@@ -151,7 +165,7 @@ export const itemsRepository = {
     f: { donorId?: string; ngoId?: string; viewerId: string; limit: number; offset: number },
   ): Promise<Page<ItemView>> {
     const where = q`
-      i.status = 'DOADO' AND i.moderation_status = 'VISIVEL'
+      i.status = 'DOADO' AND i.moderation_status = 'VISIVEL' AND i.deleted_at IS NULL
       ${f.donorId ? q`AND i.donor_id = ${f.donorId}` : q``}
       ${f.ngoId ? q`AND i.selected_ngo_id = ${f.ngoId}` : q``}`;
     const [count] = await q<{ total: number }[]>`SELECT count(*)::int AS total FROM items i WHERE ${where}`;
@@ -175,6 +189,7 @@ export const itemsRepository = {
     const where = q`
       EXISTS (SELECT 1 FROM item_interests mine WHERE mine.item_id = i.id AND mine.ngo_id = ${f.ngoId})
       AND (i.moderation_status = 'VISIVEL' OR i.selected_ngo_id = ${f.ngoId})
+      AND i.deleted_at IS NULL
       ${f.status ? q`AND i.status = ${f.status}` : q``}`;
     const [count] = await q<{ total: number }[]>`SELECT count(*)::int AS total FROM items i WHERE ${where}`;
     const rows = await q<ItemView[]>`
@@ -184,6 +199,37 @@ export const itemsRepository = {
       ORDER BY i.created_at DESC, i.id DESC
       LIMIT ${f.limit} OFFSET ${f.offset}`;
     return { total: count?.total ?? 0, rows };
+  },
+
+  // ── Edição e remoção pelo doador (rodam em transação, depois de lockById) ──
+  async updateFields(q: Queryable, id: string, patch: ItemPatch): Promise<Item> {
+    // O helper q(obj) só vira "col = valor" direto no template do UPDATE (não dentro de um fragmento).
+    const cols = { ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), updated_at: new Date() };
+    const [row] = await q<Item[]>`
+      UPDATE items SET ${q(cols)}
+      WHERE id = ${id}
+      RETURNING *`;
+    return row!;
+  },
+
+  /** Troca todas as fotos do item. Devolve as URLs antigas (para limpar o Storage depois do commit). */
+  async replacePhotos(q: Queryable, itemId: string, photoUrls: string[]): Promise<{ photos: ItemPhoto[]; oldUrls: string[] }> {
+    const old = await q<{ photo_url: string }[]>`DELETE FROM item_photos WHERE item_id = ${itemId} RETURNING photo_url`;
+    await q`UPDATE items SET updated_at = NOW() WHERE id = ${itemId}`;
+    return { photos: await insertPhotos(q, itemId, photoUrls), oldUrls: old.map((r) => r.photo_url) };
+  },
+
+  /** Curtidas de ONGs fora da nova cidade/UF saem: elas não veem mais o item. */
+  async deleteInterestsOutsideRegion(q: Queryable, itemId: string, city: string, state: string): Promise<number> {
+    const rows = await q`
+      DELETE FROM item_interests ii USING users u
+      WHERE ii.item_id = ${itemId} AND u.id = ii.ngo_id AND (u.city <> ${city} OR u.state <> ${state})
+      RETURNING ii.id`;
+    return rows.length;
+  },
+
+  async softDelete(q: Queryable, id: string): Promise<void> {
+    await q`UPDATE items SET deleted_at = NOW() WHERE id = ${id}`;
   },
 
   // ── Moderação ──
