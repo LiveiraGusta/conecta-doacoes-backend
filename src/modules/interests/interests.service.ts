@@ -33,7 +33,7 @@ export const createInterestsService = ({ db, itemsRepo, interestsRepo, eventsRep
     // mas o itemId pode vir de qualquer lugar, então a região é checada de novo aqui.
     const item = await itemsRepo.findById(db.sql, itemId);
     // Anúncio fora do ar pela moderação se comporta como inexistente para quem está de fora.
-    if (!item || item.moderation_status !== 'VISIVEL') throw new AppError('ITEM_NOT_FOUND');
+    if (!item || item.deleted_at || item.moderation_status !== 'VISIVEL') throw new AppError('ITEM_NOT_FOUND');
     if (item.city !== ngo.city || item.state !== ngo.state) throw new AppError('OUT_OF_REGION');
     if (await interestsRepo.exists(db.sql, itemId, ngo.id)) throw new AppError('ALREADY_INTERESTED');
     throw new AppError('ITEM_NOT_AVAILABLE');
@@ -64,7 +64,7 @@ export const createInterestsService = ({ db, itemsRepo, interestsRepo, eventsRep
       }
 
       const current = await itemsRepo.findById(tx, itemId);
-      if (!current) throw new AppError('ITEM_NOT_FOUND');
+      if (!current || current.deleted_at) throw new AppError('ITEM_NOT_FOUND');
       if (current.donor_id !== donorId) throw new AppError('FORBIDDEN', 'Apenas o doador do item pode escolher a ONG.');
       if (current.moderation_status === 'OCULTO') throw new AppError('ITEM_UNDER_REVIEW');
       if (current.moderation_status === 'REMOVIDO') throw new AppError('ITEM_REMOVED');

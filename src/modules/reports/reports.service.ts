@@ -87,7 +87,7 @@ export const createReportsService = ({ db, itemsRepo, reportsRepo, eventsRepo, b
   ): Promise<Report> {
     const { report, hidden } = await db.tx(async (tx) => {
       const item = await itemsRepo.lockById(tx, itemId);
-      if (!item || item.moderation_status === 'REMOVIDO') throw new AppError('ITEM_NOT_FOUND');
+      if (!item || item.deleted_at || item.moderation_status === 'REMOVIDO') throw new AppError('ITEM_NOT_FOUND');
       if (user.id === item.donor_id) throw new AppError('FORBIDDEN', 'Você não pode denunciar o próprio anúncio.');
       if (item.moderation_status === 'OCULTO' && user.id !== item.selected_ngo_id) throw new AppError('ITEM_NOT_FOUND');
 

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { requireRole, userRateLimitKey } from '../../core/auth';
 import { errorResponses, ItemIdParams } from '../../core/dto';
@@ -13,6 +14,7 @@ import {
   PublicFeedQuery,
   PublicItemDto,
   PublicItemListDto,
+  UpdateItemBody,
 } from './items.dto';
 
 export function itemsRoutes(app: FastifyInstance, ctrl: ItemsController) {
@@ -79,6 +81,45 @@ export function itemsRoutes(app: FastifyInstance, ctrl: ItemsController) {
       response: { 200: PublicItemDto, ...errorResponses(400, 404, 429) },
     },
     handler: ctrl.publicDetail,
+  });
+
+  // ── Doador edita ou remove a própria doação ──
+  r.patch('/items/:itemId', {
+    preHandler: [requireRole('DONOR')],
+    schema: {
+      tags: ['Items'],
+      summary: 'Editar a própria doação: textos, categoria e local (DONOR, item DISPONIVEL ou EM_PROGRESSO)',
+      params: ItemIdParams,
+      body: UpdateItemBody,
+      response: { 200: ItemDetailDto, ...errorResponses(400, 401, 403, 404, 409) },
+    },
+    handler: ctrl.update,
+  });
+
+  r.put('/items/:itemId/photos', {
+    preHandler: [requireRole('DONOR')],
+    config: {
+      rateLimit: { max: env.ITEMS_RATE_LIMIT_MAX, timeWindow: '1 minute', keyGenerator: userRateLimitKey },
+    },
+    schema: {
+      tags: ['Items'],
+      summary: 'Trocar as 3 fotos da própria doação (DONOR) — multipart/form-data, campo `photos` ×3',
+      consumes: ['multipart/form-data'],
+      params: ItemIdParams,
+      response: { 200: ItemDetailDto, ...errorResponses(400, 401, 403, 404, 409, 413, 429) },
+    },
+    handler: ctrl.replacePhotos,
+  });
+
+  r.delete('/items/:itemId', {
+    preHandler: [requireRole('DONOR')],
+    schema: {
+      tags: ['Items'],
+      summary: 'Remover a própria doação do feed (DONOR, só item DISPONIVEL)',
+      params: ItemIdParams,
+      response: { 204: z.null().describe('Doação removida'), ...errorResponses(400, 401, 403, 404, 409) },
+    },
+    handler: ctrl.remove,
   });
 
   r.get('/items/:itemId', {

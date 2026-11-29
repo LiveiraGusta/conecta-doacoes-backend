@@ -4,8 +4,11 @@ export type Role = 'DONOR' | 'NGO' | 'ADMIN';
 export type NgoStatus = 'PENDENTE_APROVACAO' | 'ATIVO' | 'REJEITADO';
 export type Category = 'ROUPAS' | 'BRINQUEDOS' | 'ALIMENTOS' | 'LIVROS';
 export type ItemStatus = 'DISPONIVEL' | 'EM_PROGRESSO' | 'DOADO';
-/** Status que aparece em item_events (CANCELADO nunca fica gravado em items.status). */
-export type EventStatus = ItemStatus | 'CANCELADO';
+/**
+ * Status que aparece em item_events. CANCELADO nunca fica gravado em items.status;
+ * EXCLUIDO marca a remoção pelo doador (items.deleted_at).
+ */
+export type EventStatus = ItemStatus | 'CANCELADO' | 'EXCLUIDO';
 /** Moderação do anúncio, independente do status da doação. */
 export type ModerationStatus = 'VISIVEL' | 'OCULTO' | 'REMOVIDO';
 export type ThemeColor = 'AZUL' | 'VERDE' | 'ROXO' | 'LARANJA' | 'ROSA';
@@ -98,6 +101,10 @@ export interface Item {
   moderation_reason: string | null;
   moderated_at?: Date | null;
   moderated_by?: string | null;
+  /** Remoção pelo doador: fora do feed, das listas e do detalhe (salvo para o Admin). */
+  deleted_at?: Date | null;
+  /** Última edição pelo doador. */
+  updated_at?: Date | null;
 }
 
 export interface ItemPhoto {

@@ -16,7 +16,7 @@ export const interestsRepository = {
       INSERT INTO item_interests (item_id, ngo_id)
       SELECT i.id, ${f.ngoId}
       FROM items i
-      WHERE i.id = ${f.itemId} AND i.status = 'DISPONIVEL' AND i.moderation_status = 'VISIVEL' AND i.city = ${f.city} AND i.state = ${f.state}
+      WHERE i.id = ${f.itemId} AND i.status = 'DISPONIVEL' AND i.moderation_status = 'VISIVEL' AND i.deleted_at IS NULL AND i.city = ${f.city} AND i.state = ${f.state}
       RETURNING *`;
     return row ?? null;
   },

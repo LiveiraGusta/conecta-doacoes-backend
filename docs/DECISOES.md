@@ -158,6 +158,19 @@ Mudanças pedidas no planejamento do frontend React. O plano e o registro comple
 | Denúncia de anúncio | O doador vê o selo na tela ("Em análise" / "Removido: motivo"), sem e-mail; `moderation_reason` só vai para o doador | Usuário | Aditivo em `Item`, `ItemDetail` e `FeedItem` |
 | Denúncia de anúncio | No detalhe de uma denúncia de anúncio, o Admin vê fotos, descrição e todas as denúncias do item, mas **não** a conversa | Claude | A conversa é privada e não é o objeto da denúncia |
 
+## Doador edita e remove a própria doação
+
+| Fase | Decisão | Quem tomou | Consequência |
+| --- | --- | --- | --- |
+| — | O doador remove a doação só em `DISPONIVEL` | Usuário | Em negociação, cancela antes (fluxo que já existe); `DOADO` é histórico da ONG. `409 ITEM_NOT_AVAILABLE` nos outros casos |
+| — | O doador edita tudo (textos, categoria, cidade/UF e fotos), em `DISPONIVEL` e `EM_PROGRESSO` | Usuário | `PATCH /items/:itemId` (JSON) e `PUT /items/:itemId/photos` (multipart, 3 fotos), separados porque um é JSON e o outro upload |
+| — | Cidade/UF só mudam em `DISPONIVEL` (`409 ITEM_LOCATION_LOCKED`) | Claude | Em negociação, a ONG escolhida combinou a retirada naquele lugar. Basta tirar a checagem em `items.service.ts` se quiserem liberar |
+| — | Ao mudar de região, as curtidas de ONGs de fora da nova cidade/UF são apagadas | Claude | Elas não veem mais o item no feed; a curtida ficaria órfã e o doador poderia escolher uma ONG de outra cidade |
+| — | Remoção lógica (`items.deleted_at`), não `DELETE` | Claude | Mantém `item_events`, `reports` e chats ligados ao item; fica o evento `DISPONIVEL → EXCLUIDO`. Some do feed, das listas, do público e do detalhe (404); o Admin ainda vê. As fotos ficam no Storage (denúncias podem precisar delas) |
+| — | Anúncio oculto ou removido pela moderação não pode ser editado nem removido pelo doador | Claude | Senão a edição ou a remoção burlaria a análise do Admin (`409 ITEM_UNDER_REVIEW` / `ITEM_REMOVED`) |
+| — | Na troca de fotos, as antigas saem do Storage só depois do commit | Claude | Se a gravação falhar, as novas são apagadas e o item continua com as antigas |
+| — | Editar ou remover não gera e-mail nem aviso em tempo real | Claude | Fica como próximo passo, se pedirem (ex.: avisar a ONG escolhida quando o doador edita em negociação) |
+
 ## Operação
 
 | Fase | Decisão | Quem tomou | Consequência |
